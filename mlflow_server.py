@@ -2,13 +2,14 @@
 """
 MLflow MCP Server
 
-This script creates a streamlined Model Context Protocol (MCP) server 
+This script creates a streamlined Model Context Protocol (MCP) server
 that connects to a local MLflow tracking server, exposing core MLflow functionality
 through standardized tools that AI assistants can use.
 
 Environment variables:
     MLFLOW_TRACKING_URI: URI of the MLflow tracking server (default: http://localhost:8080)
     LOG_LEVEL: Logging level (default: INFO)
+    MCP_MOCK_MODE: Enable mock mode for testing without MLflow server (default: False)
 
 Usage:
     python mlflow_server.py
@@ -21,35 +22,46 @@ import sys
 from typing import Dict, Any, Optional
 from datetime import datetime
 
-import mlflow
-from mlflow import MlflowClient
+# Enable mock mode for testing
+MOCK_MODE = os.environ.get("MCP_MOCK_MODE", "false").lower() in ("true", "1", "yes")
 
-# Set up logging
-log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
-logging.basicConfig(
-    level=getattr(logging, log_level),
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
-logger = logging.getLogger("mlflow-mcp-server")
+if MOCK_MODE:
+    logger = logging.getLogger("mlflow-mcp-server")
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+    logger.info("Running in MOCK MODE - no MLflow connection required")
+else:
+    import mlflow
+    from mlflow import MlflowClient
 
-# Set MLflow tracking URI from environment variable or use default
-TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://localhost:8080")
-mlflow.set_tracking_uri(uri=TRACKING_URI)
-logger.info(f"Using MLflow tracking server at: {TRACKING_URI}")
+    # Set up logging
+    log_level = os.environ.get("LOG_LEVEL", "INFO").upper()
+    logging.basicConfig(
+        level=getattr(logging, log_level),
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    )
+    logger = logging.getLogger("mlflow-mcp-server")
 
-# Get MLflow client
-client = MlflowClient()
+    # Set MLflow tracking URI from environment variable or use default
+    TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://localhost:8080")
+    mlflow.set_tracking_uri(uri=TRACKING_URI)
+    logger.info(f"Using MLflow tracking server at: {TRACKING_URI}")
+
+    # Get MLflow client
+    client = MlflowClient()
 
 try:
     from mcp.server.fastmcp import FastMCP
-    
+
     # Initialize FastMCP server with focused instructions
     mcp = FastMCP(
         name="mlflow",
         instructions="""
-        I can help you interact with your MLflow tracking server to manage machine learning 
+        I can help you interact with your MLflow tracking server to manage machine learning
         experiments and models.
-        
+
         You can ask me to:
         - List registered models and experiments
         - Get detailed information about specific models
@@ -63,7 +75,7 @@ except ImportError:
 
 class MLflowTools:
     """Collection of helper utilities for MLflow interactions."""
-    
+
     @staticmethod
     def _format_timestamp(timestamp_ms: int) -> str:
         """Convert a millisecond timestamp to a human-readable string."""
@@ -77,30 +89,48 @@ class MLflowTools:
 def list_models(name_contains: str = "", max_results: int = 100) -> str:
     """
     List all registered models in the MLflow model registry, with optional filtering.
-    
+
     Args:
         name_contains: Optional filter to only include models whose names contain this string
         max_results: Maximum number of results to return (default: 100)
-    
+
     Returns:
         A JSON string containing all registered models matching the criteria.
     """
     logger.info(f"Fetching registered models (filter: '{name_contains}', max: {max_results})")
-    
+
     try:
+        if MOCK_MODE:
+            # Mock response for testing
+            models_info = [
+                {
+                    "name": "model-1",
+                    "creation_timestamp": "2024-01-01 00:00:00",
+                    "last_updated_timestamp": "2024-01-15 00:00:00",
+                    "description": "Sample model for testing",
+                    "tags": {},
+                    "latest_versions": []
+                }
+            ]
+            result = {
+                "total_models": len(models_info),
+                "models": models_info
+            }
+            return json.dumps(result, indent=2)
+
         # Get all registered models
         registered_models = client.search_registered_models(max_results=max_results)
-        
+
         # Filter by name if specified
         if name_contains:
             registered_models = [
-                model for model in registered_models 
+                model for model in registered_models
                 if name_contains.lower() in model.name.lower()
             ]
-        
+
         # Create a list to hold model information
         models_info = []
-        
+
         # Extract relevant information for each model
         for model in registered_models:
             model_info = {
@@ -111,7 +141,7 @@ def list_models(name_contains: str = "", max_results: int = 100) -> str:
                 "tags": {tag.key: tag.value for tag in model.tags} if hasattr(model, "tags") else {},
                 "latest_versions": []
             }
-            
+
             # Add the latest versions if available
             if model.latest_versions and len(model.latest_versions) > 0:
                 for version in model.latest_versions:
@@ -123,16 +153,16 @@ def list_models(name_contains: str = "", max_results: int = 100) -> str:
                         "run_id": version.run_id
                     }
                     model_info["latest_versions"].append(version_info)
-            
+
             models_info.append(model_info)
-        
+
         result = {
             "total_models": len(models_info),
             "models": models_info
         }
-        
+
         return json.dumps(result, indent=2)
-    
+
     except Exception as e:
         error_msg = f"Error listing models: {str(e)}"
         logger.error(error_msg, exc_info=True)
@@ -143,33 +173,52 @@ def list_models(name_contains: str = "", max_results: int = 100) -> str:
 def list_experiments(name_contains: str = "", max_results: int = 100) -> str:
     """
     List all experiments in the MLflow tracking server, with optional filtering.
-    
+
     Args:
         name_contains: Optional filter to only include experiments whose names contain this string
         max_results: Maximum number of results to return (default: 100)
-    
+
     Returns:
         A JSON string containing all experiments matching the criteria.
     """
     logger.info(f"Fetching experiments (filter: '{name_contains}', max: {max_results})")
-    
+
     try:
+        if MOCK_MODE:
+            # Mock response for testing
+            experiments_info = [
+                {
+                    "experiment_id": "1",
+                    "name": "experiment-1",
+                    "artifact_location": "/tmp/artifacts",
+                    "lifecycle_stage": "active",
+                    "creation_time": "2024-01-01 00:00:00",
+                    "tags": {},
+                    "run_count": 5
+                }
+            ]
+            result = {
+                "total_experiments": len(experiments_info),
+                "experiments": experiments_info
+            }
+            return json.dumps(result, indent=2)
+
         # Get all experiments
         experiments = client.search_experiments()
-        
+
         # Filter by name if specified
         if name_contains:
             experiments = [
-                exp for exp in experiments 
+                exp for exp in experiments
                 if name_contains.lower() in exp.name.lower()
             ]
-        
+
         # Limit to max_results
         experiments = experiments[:max_results]
-        
+
         # Create a list to hold experiment information
         experiments_info = []
-        
+
         # Extract relevant information for each experiment
         for exp in experiments:
             exp_info = {
@@ -180,7 +229,7 @@ def list_experiments(name_contains: str = "", max_results: int = 100) -> str:
                 "creation_time": MLflowTools._format_timestamp(exp.creation_time) if hasattr(exp, "creation_time") else None,
                 "tags": {tag.key: tag.value for tag in exp.tags} if hasattr(exp, "tags") else {}
             }
-            
+
             # Get the run count for this experiment
             try:
                 runs = client.search_runs(experiment_ids=[exp.experiment_id], max_results=1)
@@ -193,16 +242,16 @@ def list_experiments(name_contains: str = "", max_results: int = 100) -> str:
             except Exception as e:
                 logger.warning(f"Error getting run count for experiment {exp.experiment_id}: {str(e)}")
                 exp_info["run_count"] = "Error getting count"
-            
+
             experiments_info.append(exp_info)
-        
+
         result = {
             "total_experiments": len(experiments_info),
             "experiments": experiments_info
         }
-        
+
         return json.dumps(result, indent=2)
-    
+
     except Exception as e:
         error_msg = f"Error listing experiments: {str(e)}"
         logger.error(error_msg, exc_info=True)
@@ -213,19 +262,40 @@ def list_experiments(name_contains: str = "", max_results: int = 100) -> str:
 def get_model_details(model_name: str) -> str:
     """
     Get detailed information about a specific registered model.
-    
+
     Args:
         model_name: The name of the registered model
-        
+
     Returns:
         A JSON string containing detailed information about the model.
     """
     logger.info(f"Fetching details for model: {model_name}")
-    
+
     try:
+        if MOCK_MODE:
+            # Mock response for testing
+            model_info = {
+                "name": model_name,
+                "creation_timestamp": "2024-01-01 00:00:00",
+                "last_updated_timestamp": "2024-01-15 00:00:00",
+                "description": "Sample model for testing",
+                "tags": {},
+                "versions": [
+                    {
+                        "version": "1",
+                        "status": "READY",
+                        "stage": "Production",
+                        "creation_timestamp": "2024-01-01 00:00:00",
+                        "source": "/tmp/source",
+                        "run_id": "run-123"
+                    }
+                ]
+            }
+            return json.dumps(model_info, indent=2)
+
         # Get the registered model
         model = client.get_registered_model(model_name)
-        
+
         model_info = {
             "name": model.name,
             "creation_timestamp": MLflowTools._format_timestamp(model.creation_timestamp),
@@ -234,10 +304,10 @@ def get_model_details(model_name: str) -> str:
             "tags": {tag.key: tag.value for tag in model.tags} if hasattr(model, "tags") else {},
             "versions": []
         }
-        
+
         # Get all versions for this model
         versions = client.search_model_versions(f"name='{model_name}'")
-        
+
         for version in versions:
             version_info = {
                 "version": version.version,
@@ -247,7 +317,7 @@ def get_model_details(model_name: str) -> str:
                 "source": version.source,
                 "run_id": version.run_id
             }
-            
+
             # Get additional information about the run if available
             if version.run_id:
                 try:
@@ -259,7 +329,7 @@ def get_model_details(model_name: str) -> str:
                             run_metrics[k] = float(v)
                         except:
                             run_metrics[k] = str(v)
-                            
+
                     version_info["run"] = {
                         "status": run.info.status,
                         "start_time": MLflowTools._format_timestamp(run.info.start_time),
@@ -269,11 +339,11 @@ def get_model_details(model_name: str) -> str:
                 except Exception as e:
                     logger.warning(f"Error getting run details for {version.run_id}: {str(e)}")
                     version_info["run"] = "Error retrieving run details"
-            
+
             model_info["versions"].append(version_info)
-        
+
         return json.dumps(model_info, indent=2)
-    
+
     except Exception as e:
         error_msg = f"Error getting model details: {str(e)}"
         logger.error(error_msg, exc_info=True)
@@ -284,13 +354,28 @@ def get_model_details(model_name: str) -> str:
 def get_system_info() -> str:
     """
     Get information about the MLflow tracking server and system.
-    
+
     Returns:
         A JSON string containing system information.
     """
     logger.info("Getting MLflow system information")
-    
+
     try:
+        if MOCK_MODE:
+            # Mock response for testing
+            info = {
+                "mlflow_version": "2.21.0",
+                "tracking_uri": "http://localhost:8080",
+                "registry_uri": "http://localhost:8080",
+                "artifact_uri": "file:///tmp/artifacts",
+                "python_version": "3.12.0",
+                "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "experiment_count": 1,
+                "model_count": 1,
+                "active_runs": 0
+            }
+            return json.dumps(info, indent=2)
+
         info = {
             "mlflow_version": mlflow.__version__,
             "tracking_uri": mlflow.get_tracking_uri(),
@@ -299,7 +384,7 @@ def get_system_info() -> str:
             "python_version": sys.version,
             "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         }
-        
+
         # Get experiment count
         try:
             experiments = client.search_experiments()
@@ -307,7 +392,7 @@ def get_system_info() -> str:
         except Exception as e:
             logger.warning(f"Error getting experiment count: {str(e)}")
             info["experiment_count"] = "Error retrieving count"
-        
+
         # Get model count
         try:
             models = client.search_registered_models()
@@ -315,7 +400,7 @@ def get_system_info() -> str:
         except Exception as e:
             logger.warning(f"Error getting model count: {str(e)}")
             info["model_count"] = "Error retrieving count"
-        
+
         # Get active run count
         try:
             active_runs = 0
@@ -326,23 +411,29 @@ def get_system_info() -> str:
                     max_results=1000
                 )
                 active_runs += len(runs)
-            
+
             info["active_runs"] = active_runs
         except Exception as e:
             logger.warning(f"Error getting active run count: {str(e)}")
             info["active_runs"] = "Error retrieving count"
-        
+
         return json.dumps(info, indent=2)
-    
+
     except Exception as e:
         error_msg = f"Error getting system info: {str(e)}"
         logger.error(error_msg, exc_info=True)
         return json.dumps({"error": error_msg})
-    
-if __name__ == "__main__":
+
+
+def main():
+    """Main entry point for the MCP server."""
     try:
-        logger.info(f"Starting optimized MLflow MCP server with tracking URI: {TRACKING_URI}")
+        logger.info(f"Starting optimized MLflow MCP server (mock_mode={MOCK_MODE})")
         mcp.run(transport="stdio")
     except Exception as e:
         logger.error(f"Error running MCP server: {str(e)}", exc_info=True)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
